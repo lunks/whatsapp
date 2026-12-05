@@ -101,6 +101,9 @@ func (mc *MessageConverter) convertMediaMessage(
 		if err != nil {
 			panic(fmt.Errorf("failed to generate content URI: %w", err))
 		}
+		if sticker, ok := msg.(*waE2E.StickerMessage); ok && sticker.GetAudioMessage() != nil {
+			zerolog.Ctx(ctx).Debug().Msg("Not bridging sticker audio: direct media is enabled")
+		}
 		mediaKeys.DirectPath = msg.GetDirectPath()
 		directMediaMeta, err := json.Marshal(mediaKeys)
 		if err != nil {
@@ -121,6 +124,9 @@ func (mc *MessageConverter) convertMediaMessage(
 	} else if err := mc.reuploadWhatsAppAttachment(ctx, msg, preparedMedia); err != nil {
 		part = mc.makeMediaFailure(ctx, preparedMedia, mediaKeys, err)
 	} else {
+		if sticker, ok := msg.(*waE2E.StickerMessage); ok {
+			mc.addStickerAudio(ctx, sticker, preparedMedia)
+		}
 		part = &bridgev2.ConvertedMessagePart{
 			Type:    preparedMedia.Type,
 			Content: preparedMedia.MessageEventContent,

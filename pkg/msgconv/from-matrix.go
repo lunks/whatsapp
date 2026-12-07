@@ -184,6 +184,9 @@ func (mc *MessageConverter) ToWhatsApp(
 			return nil, nil, err
 		}
 		message = mc.constructMediaMessage(ctx, content, evt, uploaded, thumbnail, contextInfo, mime)
+		if sticker := message.GetStickerMessage(); sticker != nil {
+			mc.addOutgoingStickerAudio(ctx, evt.Content.Raw, sticker)
+		}
 	case event.MsgLocation:
 		lat, long, err := parseGeoURI(content.GeoURI)
 		if err != nil {
@@ -270,6 +273,7 @@ func (mc *MessageConverter) constructMediaMessage(
 				FileLength:    proto.Uint64(uploaded.FileLength),
 				URL:           proto.String(uploaded.URL),
 				IsLottie:      proto.Bool(mime == "application/was"),
+				IsAnimated:    animatedStickerFlag(content.Info.IsAnimated),
 			},
 		}
 	case event.MsgAudio:
@@ -684,6 +688,9 @@ func (mc *MessageConverter) reuploadFileToWhatsApp(
 				content.Info.Height = size
 				mime = "image/webp"
 			}
+		}
+		if mime == "image/webp" {
+			content.Info.IsAnimated = isAnimatedWebP(data)
 		}
 	case event.MsgImage:
 		mediaType = whatsmeow.MediaImage

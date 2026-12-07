@@ -179,14 +179,17 @@ func (mc *MessageConverter) ToWhatsApp(
 			return nil, nil, err
 		}
 	case event.MessageType(event.EventSticker.Type), event.MsgImage, event.MsgVideo, event.MsgAudio, event.MsgFile:
-		uploaded, thumbnail, mime, err := mc.reuploadFileToWhatsApp(ctx, content)
+		// Sticker audio goes first: the sticker image embeds the audio's hash.
+		var stickerAudio *waE2E.AudioMessage
+		if content.MsgType == event.MessageType(event.EventSticker.Type) {
+			stickerAudio = mc.prepareOutgoingStickerAudio(ctx, evt.Content.Raw)
+		}
+		uploaded, thumbnail, mime, err := mc.reuploadFileToWhatsApp(ctx, content, stickerAudio.GetFileSHA256())
 		if err != nil {
 			return nil, nil, err
 		}
 		message = mc.constructMediaMessage(ctx, content, evt, uploaded, thumbnail, contextInfo, mime)
-		if sticker := message.GetStickerMessage(); sticker != nil {
-			mc.addOutgoingStickerAudio(ctx, evt.Content.Raw, sticker)
-		}
+		attachOutgoingStickerAudio(ctx, message.GetStickerMessage(), stickerAudio)
 	case event.MsgLocation:
 		lat, long, err := parseGeoURI(content.GeoURI)
 		if err != nil {
@@ -623,8 +626,9 @@ func (mc *MessageConverter) getOriginalBridgedSticker(ctx context.Context, info 
 	return mc.GetCachedSticker(ctx, getClient(ctx), strings.TrimPrefix(info.PackURL, StickerPackURLPrefix), fileHash)
 }
 
+// stickerSoundSHA256, if set, is written into a WebP sticker's EXIF as sound-sha256.
 func (mc *MessageConverter) reuploadFileToWhatsApp(
-	ctx context.Context, content *event.MessageEventContent,
+	ctx context.Context, content *event.MessageEventContent, stickerSoundSHA256 []byte,
 ) (*whatsmeow.UploadResponse, []byte, string, error) {
 	mime := content.GetInfo().MimeType
 	fileName := content.Body
@@ -691,6 +695,9 @@ func (mc *MessageConverter) reuploadFileToWhatsApp(
 		}
 		if mime == "image/webp" {
 			content.Info.IsAnimated = isAnimatedWebP(data)
+			if len(stickerSoundSHA256) > 0 {
+				data = addStickerSoundEXIF(ctx, data, content, stickerSoundSHA256)
+			}
 		}
 	case event.MsgImage:
 		mediaType = whatsmeow.MediaImage

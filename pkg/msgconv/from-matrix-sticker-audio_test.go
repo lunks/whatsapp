@@ -81,7 +81,7 @@ func TestOutgoingStickerAudioPlainURL(t *testing.T) {
 		"url":  "mxc://example.com/audio",
 		"info": map[string]any{"mimetype": "audio/ogg; codecs=opus", "size": 100, "duration": 4500},
 	}}
-	attachOutgoingStickerAudio(context.Background(), raw, sticker, f.deps())
+	attachOutgoingStickerAudio(context.Background(), sticker, buildOutgoingStickerAudioFromRaw(context.Background(), raw, f.deps()))
 	audio := sticker.GetAudioMessage()
 	if audio == nil {
 		t.Fatal("audio not attached")
@@ -115,7 +115,7 @@ func TestOutgoingStickerAudioEncryptedFile(t *testing.T) {
 		},
 		"info": map[string]any{"mimetype": "audio/ogg"},
 	}}
-	attachOutgoingStickerAudio(context.Background(), raw, sticker, f.deps())
+	attachOutgoingStickerAudio(context.Background(), sticker, buildOutgoingStickerAudioFromRaw(context.Background(), raw, f.deps()))
 	if f.downloadFile == nil || f.downloadURI != "mxc://example.com/enc" {
 		t.Fatalf("encrypted file not passed to download: %q %v", f.downloadURI, f.downloadFile)
 	}
@@ -131,7 +131,7 @@ func TestOutgoingStickerAudioConvertsNonOpus(t *testing.T) {
 	raw := map[string]any{StickerAudioField: map[string]any{
 		"url": "mxc://example.com/mp3", "info": map[string]any{"mimetype": "audio/mpeg", "duration": 2000},
 	}}
-	attachOutgoingStickerAudio(context.Background(), raw, sticker, f.deps())
+	attachOutgoingStickerAudio(context.Background(), sticker, buildOutgoingStickerAudioFromRaw(context.Background(), raw, f.deps()))
 	if !f.converted || !bytes.Equal(f.uploaded, testOggOpus()) {
 		t.Fatal("non-opus audio must be converted before upload")
 	}
@@ -158,7 +158,7 @@ func TestOutgoingStickerAudioFailuresLeaveStickerSilent(t *testing.T) {
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			sticker := &waE2E.StickerMessage{URL: new("https://example.com/sticker")}
-			attachOutgoingStickerAudio(context.Background(), tc.raw, sticker, tc.f.deps())
+			attachOutgoingStickerAudio(context.Background(), sticker, buildOutgoingStickerAudioFromRaw(context.Background(), tc.raw, tc.f.deps()))
 			if sticker.GetAudio() != nil {
 				t.Fatal("audio must not be attached on failure")
 			}

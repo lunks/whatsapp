@@ -19,10 +19,12 @@ package msgconv
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -57,11 +59,12 @@ type outgoingStickerAudioDeps struct {
 	now       func() time.Time
 }
 
-// addOutgoingStickerAudio attaches the audio track from the Matrix event to an outgoing
-// sticker. Any failure is only logged: the sticker is still sent, silently.
-func (mc *MessageConverter) addOutgoingStickerAudio(ctx context.Context, raw map[string]any, sticker *waE2E.StickerMessage) {
+// prepareOutgoingStickerAudio uploads the audio track from the Matrix event for an outgoing
+// sticker, before the sticker image itself, so the image can carry the audio's hash. It
+// returns nil if there is no audio. Any failure is only logged: the sticker is still sent, silently.
+func (mc *MessageConverter) prepareOutgoingStickerAudio(ctx context.Context, raw map[string]any) *waE2E.AudioMessage {
 	client := getClient(ctx)
-	attachOutgoingStickerAudio(ctx, raw, sticker, outgoingStickerAudioDeps{
+	return buildOutgoingStickerAudioFromRaw(ctx, raw, outgoingStickerAudioDeps{
 		download:  mc.Bridge.Bot.DownloadMedia,
 		toOggOpus: convertStickerAudioToOggOpus,
 		upload: func(ctx context.Context, data []byte) (whatsmeow.UploadResponse, error) {
@@ -69,6 +72,51 @@ func (mc *MessageConverter) addOutgoingStickerAudio(ctx context.Context, raw map
 		},
 		now: time.Now,
 	})
+}
+
+// attachOutgoingStickerAudio sets the prepared audio on the outgoing sticker.
+func attachOutgoingStickerAudio(ctx context.Context, sticker *waE2E.StickerMessage, audio *waE2E.AudioMessage) {
+	if sticker == nil || audio == nil {
+		return
+	}
+	sticker.Audio = &waE2E.StickerMessage_AudioMessage{AudioMessage: audio}
+	zerolog.Ctx(ctx).Debug().
+		Uint32("audio_seconds", audio.GetSeconds()).
+		Uint64("audio_file_length", audio.GetFileLength()).
+		Msg("Attached audio to outgoing sticker")
+}
+
+// addStickerSoundEXIF writes the WhatsApp sticker EXIF with sound-sha256 (the base64 SHA-256
+// of the plaintext audio file, as in AudioMessage.FileSHA256) into the WebP. Phones use it
+// to play the animation and the sound in sync. On failure the WebP is returned unchanged.
+func addStickerSoundEXIF(ctx context.Context, data []byte, content *event.MessageEventContent, soundSHA256 []byte) []byte {
+	log := zerolog.Ctx(ctx)
+	soundHash := base64.StdEncoding.EncodeToString(soundSHA256)
+	patched, err := setWebPStickerSoundHash(data, soundHash, outgoingStickerPackMeta(content))
+	if err != nil {
+		log.Warn().Err(err).Msg("Failed to add sound-sha256 EXIF to outgoing sticker, sending it without")
+		return data
+	}
+	log.Debug().
+		Str("sound_sha256", soundHash).
+		Int("webp_size_before", len(data)).
+		Int("webp_size_after", len(patched)).
+		Msg("Added sound-sha256 EXIF to outgoing sticker")
+	return patched
+}
+
+const defaultOutgoingStickerPackID = "run.pedro.matrix"
+
+// outgoingStickerPackMeta is the WA sticker JSON used when the WebP has none: the original
+// WhatsApp pack ID for a bridged WhatsApp sticker, else a fixed ID.
+func outgoingStickerPackMeta(content *event.MessageEventContent) stickerPackMeta {
+	meta := stickerPackMeta{ID: defaultOutgoingStickerPackID, Name: content.Body}
+	if bs := content.GetInfo().BridgedSticker; bs != nil && strings.HasPrefix(bs.PackURL, StickerPackURLPrefix) {
+		if packID := strings.TrimPrefix(bs.PackURL, StickerPackURLPrefix); packID != "" {
+			meta.ID = packID
+		}
+	}
+	return meta
 }
 
 func convertStickerAudioToOggOpus(ctx context.Context, data []byte) ([]byte, error) {
@@ -83,27 +131,23 @@ func convertStickerAudioToOggOpus(ctx context.Context, data []byte) ([]byte, err
 	}, "")
 }
 
-func attachOutgoingStickerAudio(ctx context.Context, raw map[string]any, sticker *waE2E.StickerMessage, deps outgoingStickerAudioDeps) {
+func buildOutgoingStickerAudioFromRaw(ctx context.Context, raw map[string]any, deps outgoingStickerAudioDeps) *waE2E.AudioMessage {
 	rawAudio, ok := raw[StickerAudioField]
 	if !ok || rawAudio == nil {
-		return
+		return nil
 	}
 	log := zerolog.Ctx(ctx)
 	parsed, err := parseMatrixStickerAudio(rawAudio)
 	if err != nil {
 		log.Warn().Err(err).Msg("Ignoring malformed sticker audio, sending sticker without it")
-		return
+		return nil
 	}
 	audio, err := buildOutgoingStickerAudio(ctx, parsed, deps)
 	if err != nil {
 		log.Warn().Err(err).Msg("Failed to bridge sticker audio, sending sticker without it")
-		return
+		return nil
 	}
-	sticker.Audio = &waE2E.StickerMessage_AudioMessage{AudioMessage: audio}
-	log.Debug().
-		Uint32("audio_seconds", audio.GetSeconds()).
-		Uint64("audio_file_length", audio.GetFileLength()).
-		Msg("Attached audio to outgoing sticker")
+	return audio
 }
 
 func parseMatrixStickerAudio(rawAudio any) (*matrixStickerAudio, error) {

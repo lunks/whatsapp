@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"io"
 	"os"
 	"reflect"
 	"testing"
@@ -254,5 +255,49 @@ func TestStickerSoundHashMatchesAudioFileSHA256(t *testing.T) {
 	}
 	if parsed["sticker-pack-id"] != "WA-PACK" || parsed["sticker-pack-name"] != "Pedro" {
 		t.Fatalf("unexpected pack meta %v", parsed)
+	}
+}
+
+// The disk-based upload flow patches the temp file in place; the upload then reads (and
+// hashes) the patched bytes from the start of the file.
+func TestPatchOutgoingWebPStickerFile(t *testing.T) {
+	orig := readFixture(t, "anim.webp")
+	file, err := os.CreateTemp(t.TempDir(), "sticker-*.webp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	if _, err = file.Write(orig); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = file.Seek(0, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
+	content := &event.MessageEventContent{Body: "x", Info: &event.FileInfo{}}
+	soundSHA := sha256.Sum256([]byte("sound"))
+	if err = patchOutgoingWebPSticker(context.Background(), file, content, soundSHA[:]); err != nil {
+		t.Fatal(err)
+	}
+	if !content.Info.IsAnimated {
+		t.Error("IsAnimated not set for animated webp")
+	}
+	got, err := io.ReadAll(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := addStickerSoundEXIF(context.Background(), orig, content, soundSHA[:])
+	if bytes.Equal(want, orig) || !bytes.Equal(got, want) {
+		t.Fatalf("file not rewritten with the patched webp (got %d bytes, want %d)", len(got), len(want))
+	}
+
+	// Without a sound hash the file is left untouched.
+	if _, err = file.Seek(0, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
+	if err = patchOutgoingWebPSticker(context.Background(), file, content, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ = io.ReadAll(file); !bytes.Equal(got, want) {
+		t.Fatal("file changed without a sound hash")
 	}
 }

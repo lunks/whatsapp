@@ -24,6 +24,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"os"
 	"strings"
 	"time"
 
@@ -32,6 +34,7 @@ import (
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"google.golang.org/protobuf/proto"
+	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 )
@@ -103,6 +106,31 @@ func addStickerSoundEXIF(ctx context.Context, data []byte, content *event.Messag
 		Int("webp_size_after", len(patched)).
 		Msg("Added sound-sha256 EXIF to outgoing sticker")
 	return patched
+}
+
+// patchOutgoingWebPSticker sets content.Info.IsAnimated from the WebP in file and, if
+// soundSHA256 is set, rewrites the file with the sound-sha256 EXIF, so the upload's hashes
+// cover the patched bytes. The file is left seeked to the start.
+func patchOutgoingWebPSticker(ctx context.Context, file *os.File, content *event.MessageEventContent, soundSHA256 []byte) error {
+	data, err := io.ReadAll(file)
+	if err != nil {
+		return fmt.Errorf("%w (reading webp sticker): %w", bridgev2.ErrMediaConvertFailed, err)
+	}
+	content.Info.IsAnimated = isAnimatedWebP(data)
+	if len(soundSHA256) > 0 {
+		if patched := addStickerSoundEXIF(ctx, data, content, soundSHA256); !bytes.Equal(patched, data) {
+			if err = file.Truncate(0); err != nil {
+				return fmt.Errorf("%w (truncating webp sticker): %w", bridgev2.ErrMediaConvertFailed, err)
+			}
+			if _, err = file.WriteAt(patched, 0); err != nil {
+				return fmt.Errorf("%w (writing webp sticker): %w", bridgev2.ErrMediaConvertFailed, err)
+			}
+		}
+	}
+	if _, err = file.Seek(0, io.SeekStart); err != nil {
+		return fmt.Errorf("failed to seek file after patching webp sticker: %w", err)
+	}
+	return nil
 }
 
 const defaultOutgoingStickerPackID = "run.pedro.matrix"
